@@ -159,7 +159,13 @@ async function main(){
     if(!poseInit){ camera.position.copy(pSlam); poseInit=true; } else camera.position.lerp(pSlam,0.35);
   }
   // up: from the phone's own world when the gyro works (its world is level), else from the accelerometer
-  const worldUp=()=>haveDev&&offInit?new THREE.Vector3(0,1,0).applyQuaternion(qOff).normalize():gUp.clone().applyQuaternion(camera.quaternion).normalize();
+  // up for placing: gravity measured now, turned into the world by the very camera rotation that is drawn,
+  // so the cabinet stands upright on screen whatever the rotation source
+  const upGyro=()=>new THREE.Vector3(0,1,0).applyQuaternion(qOff).normalize();
+  const upAcc=()=>gUp.clone().applyQuaternion(camera.quaternion).normalize();
+  const worldUp=()=>haveG?upAcc():(haveDev&&offInit?upGyro():upAcc());
+  // diagnostics: how far the gyro frame drifts against SLAM (should be near 0 if both agree)
+  let offPrev=null, drift=0; setInterval(()=>{ if(offInit){ if(offPrev) drift=offPrev.angleTo(qOff)*180/Math.PI; offPrev=qOff.clone(); } },1000);
   const applyPose=(pose,q,t)=>{ const m=new THREE.Matrix4().fromArray(pose); const r=new THREE.Quaternion().setFromRotationMatrix(m);
     q.set(-r.x,r.y,r.z,r.w); t.set(pose[12],-pose[13],-pose[14]); };
 
@@ -226,7 +232,7 @@ async function main(){
       for(const p of alva.getFramePoints()) dctx.fillRect(p.x-1,p.y-1,2,2);
     }
     renderer.render(scene,camera);
-    if(DEBUG&&++frames%20===0){ const t=performance.now(); $('fps').textContent=`${(20000/(t-t0)).toFixed(0)} к/с · ${pw}×${ph} · ${imu?'IMU':'без IMU'}${haveDev?' · гиро':''} · v4`; t0=t; }
+    if(DEBUG&&++frames%20===0){ const t=performance.now(); $('fps').textContent=`${(20000/(t-t0)).toFixed(0)} к/с · ${pw}×${ph} · ${imu?'IMU':'без IMU'}${haveDev?' · гиро':''} · v5${haveDev&&haveG&&offInit?` · Δверт ${(upGyro().angleTo(upAcc())*180/Math.PI).toFixed(0)}° · уход ${drift.toFixed(1)}°/с`:''}`; t0=t; }
   };
   loop();
 }
