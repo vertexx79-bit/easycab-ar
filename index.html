@@ -2023,7 +2023,7 @@ function smoothing(minCut,beta){
   let xr=false;
   try{ xr=!!(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar')); }catch(e){}
   mv.setAttribute('ar-modes',xr?'webxr scene-viewer quick-look':(ex?'scene-viewer quick-look':'quick-look'));
-  const line=()=>`WebXR: ${xr?'есть':'нет'} · Scene Viewer: ${ex?'пример':'нет'}`;
+  const line=()=>`WebXR: ${xr?'есть':'нет'} · Scene Viewer: ${ex?'пример':'нет'}${/HarmonyOS|OpenHarmony|ArkWeb|HuaweiBrowser|HMSCore|HUAWEI|HuaweiPad/i.test(navigator.userAgent)?' · Huawei: лист':''}`;
   if(debug){ diag.hidden=false; diag.textContent=line(); }
 
   /* Which way to put the cabinet in the room. A phone with working built-in AR gets only that.
@@ -2040,15 +2040,25 @@ function smoothing(minCut,beta){
      Other Android browsers (Yandex, Samsung, Mi…) report AR through Scene Viewer, which cannot open a model made
      on the page, so the button would do nothing: they get the sheet mode instead. */
   const IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  /* Huawei / HarmonyOS: no Google services, so Scene Viewer (Google's AR app) is not there, even when the browser says it is.
+     Huawei's own AR Engine is open only to installed apps, not to web pages — these devices go to the sheet mode. */
+  const NOGMS=/HarmonyOS|OpenHarmony|ArkWeb|HuaweiBrowser|HMSCore|HUAWEI|HuaweiPad/i.test(navigator.userAgent);
   async function builtinWorks(){
     if(IOS) return !!mv.canActivateAR;
+    if(NOGMS){ try{ return !!(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar')); }catch(e){ return false; } }
     if(ex) return !!mv.canActivateAR;
     try{ return !!(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar')); }catch(e){ return false; }
   }
   mv.addEventListener('load',async()=>{ if(decided) return; decided=true; if(!noAR&&await builtinWorks()) builtin(); else sheetMode(false); });
   $('mkRetry').addEventListener('click',()=>{ try{ localStorage.removeItem('ecNoAR'); }catch(e){} builtin(); });
   let tClick=0, started=false, tracked=false, live=false;
-  btn.addEventListener('click',()=>{ tClick=Date.now(); started=false; tracked=false; mv.activateAR(); });
+  btn.addEventListener('click',()=>{
+    const t=tClick=Date.now(); started=false; tracked=false; let left=false;
+    const onHide=()=>{ if(document.hidden) left=true; }; document.addEventListener('visibilitychange',onHide);
+    mv.activateAR();
+    // nothing happened (no AR app opened, no AR session): go to the sheet mode instead of leaving a dead button
+    setTimeout(()=>{ document.removeEventListener('visibilitychange',onHide); if(t===tClick&&!left&&!started&&!live&&!btn.hidden) sheetMode(true); },4000);
+  });
   mv.addEventListener('ar-tracking',e=>{ if(e.detail&&e.detail.status==='tracking') tracked=true; });
   mv.addEventListener('ar-status',e=>{
     const st=e.detail.status;
