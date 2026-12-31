@@ -168,37 +168,33 @@ async function main(){
 
   /* Put the cabinet where the finger points on the floor.
      SLAM has no idea of metres: the floor plane it finds and the known height of the tablet give the scale. */
+  /* Put the cabinet where the finger points on the floor.
+     The floor point comes from geometry, not from SLAM: the tablet's height above the floor (typed in) and gravity give
+     where the ray from the finger meets the floor, in metres. So the cabinet always stands on the floor at the right size.
+     SLAM's own units are arbitrary; how many of them make a metre (s) only matters when you walk. It is taken from the
+     lowest horizontal plane AlvaAR finds, and kept from the last good fit. */
+  let sUnits=null;
   function place(cx,cy,quiet){
-    if(!tracking){ if(!quiet) msg('Сначала поводите планшетом, пока не появятся точки.'); return; }
-    // AlvaAR fits a horizontal plane to the points in view. On a patterned wall it can pick a band halfway up the wall,
-    // so try several fits and keep the lowest one: the floor is the lowest horizontal surface.
-    let pl=null, best=-Infinity; const upNow=worldUp();
-    for(let i=0;i<8;i++){ const r=alva.findPlane(250); if(!r||!isFinite(r[12])) continue;
-      const c=new THREE.Vector3(r[12],-r[13],-r[14]); const dd=upNow.dot(camera.position.clone().sub(c));
-      if(dd>best){ best=dd; pl=Float32Array.from(r); } }
-    if(!pl){ if(!quiet) msg('Не вижу пол. Медленно поводите планшетом над полом и тапните ещё раз.'); return; }
-    // From AlvaAR's plane only its centre is used (the centre of the floor points it found);
-    // which way is up comes from gravity, measured by the tablet's accelerometer.
-    const o={position:new THREE.Vector3(pl[12],-pl[13],-pl[14])};
-    if(!isFinite(o.position.x)){ if(!quiet) msg('Не получилось определить пол. Тапните ещё раз.'); return; }
-    const n=worldUp();
-    const camPos=camera.position.clone();
-    const d=n.dot(camPos.clone().sub(o.position));
-    if(DEBUG) window.__pl={raw:Array.from(pl).map(v=>+v.toFixed(3)),n:n.toArray(),camUp:new THREE.Vector3(0,1,0).applyQuaternion(camera.quaternion).toArray(),camFwd:new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion).toArray(),plane:o.position.toArray(),d};                      // camera height above the plane, SLAM units
-    if(!(d>1e-4)){ if(!quiet) msg('Не получилось определить пол. Тапните ещё раз.'); return; }
-    const k=(H/100)/d;                                                  // metres per SLAM unit
+    if(!tracking){ if(!quiet) msg('Сначала поводите телефоном, пока не появятся точки.'); return; }
+    const up=worldUp(), camPos=camera.position.clone();
     const ray=new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(cx/W*2-1,-(cy/Hs)*2+1),camera);
-    const P=new THREE.Vector3(); const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(n,o.position);
-    if(!ray.ray.intersectPlane(plane,P)){ if(!quiet) msg('Тапните по полу ниже горизонта.'); return; }
+    const dir=ray.ray.direction.clone().normalize(), down=-dir.dot(up);
+    if(down<0.08){ if(!quiet) msg('Тапните по полу ниже горизонта.'); return; }
+    const h=H/100, tM=h/down;                                         // metres from the camera to the floor point
+    let best=-Infinity;
+    for(let i=0;i<8;i++){ const r=alva.findPlane(250); if(!r||!isFinite(r[12])) continue;
+      const dd=up.dot(camPos.clone().sub(new THREE.Vector3(r[12],-r[13],-r[14]))); if(dd>best) best=dd; }
+    if(best>1e-4) sUnits=best/h; 
+    const s=sUnits||1;                                                // SLAM units per metre
+    const P=camPos.clone().addScaledVector(dir,tM*s);
     anchor.position.copy(P);
-    anchor.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),n);   // stand on the floor
-    // face the viewer: turn around the floor normal toward the camera
+    anchor.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),up);
     const local=camPos.clone().sub(P).applyQuaternion(anchor.quaternion.clone().invert());
     cabinet.rotation.y=Math.atan2(local.x,local.z)+yawUser;
-    anchor.scale.setScalar(1/k);
+    anchor.scale.setScalar(s);
     anchor.visible=true; placed=true; lastTap={x:cx,y:cy};
-    const distM=camPos.distanceTo(P)*k;
-    msg(`Шкаф ${Math.round(cabSize.x*1000)}×${Math.round(cabSize.y*1000)}×${Math.round(cabSize.z*1000)} мм, до него ≈ ${distM.toFixed(1)} м. Палец вбок — повернуть.`);
+    if(DEBUG) window.__pl={best,s,tM,down};
+    msg(`Шкаф ${Math.round(cabSize.x*1000)}×${Math.round(cabSize.y*1000)}×${Math.round(cabSize.z*1000)} мм, до него ≈ ${tM.toFixed(1)} м.`+(sUnits?' Палец вбок — повернуть.':' Пол не распознан: поворачиваться можно, ходить пока нет.'));
   }
 
   /* tap = place, horizontal drag = rotate */
@@ -230,7 +226,7 @@ async function main(){
       for(const p of alva.getFramePoints()) dctx.fillRect(p.x-1,p.y-1,2,2);
     }
     renderer.render(scene,camera);
-    if(DEBUG&&++frames%20===0){ const t=performance.now(); $('fps').textContent=`${(20000/(t-t0)).toFixed(0)} к/с · ${pw}×${ph} · ${imu?'IMU':'без IMU'}${haveDev?' · гиро':''}`; t0=t; }
+    if(DEBUG&&++frames%20===0){ const t=performance.now(); $('fps').textContent=`${(20000/(t-t0)).toFixed(0)} к/с · ${pw}×${ph} · ${imu?'IMU':'без IMU'}${haveDev?' · гиро':''} · v4`; t0=t; }
   };
   loop();
 }
