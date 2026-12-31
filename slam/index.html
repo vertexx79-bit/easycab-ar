@@ -49,7 +49,7 @@ input{width:64px;font:inherit;font-variant-numeric:tabular-nums;color:#fff;backg
   <ol>
     <li>Держите планшет на уровне груди и укажите внизу, на какой высоте он над полом (от этого зависит размер шкафа).</li>
     <li>Медленно поводите планшетом влево-вправо, глядя на пол, пока не появятся точки и надпись «Тапните по полу».</li>
-    <li>Тапните по полу — встанет шкаф. Палец по экрану вбок — повернуть шкаф. Новый тап — переставить.</li>
+    <li>Наведите камеру на пол (пол — на большей части экрана) и тапните по нему — встанет шкаф. Палец по экрану вбок — повернуть шкаф. Новый тап — переставить.</li>
   </ol>
   <button id="go" class="main" type="button">Включить камеру</button>
   <p id="err" hidden></p>
@@ -138,7 +138,28 @@ async function main(){
     const ang=((screen.orientation&&screen.orientation.angle)||window.orientation||0)*Math.PI/180;
     v.applyAxisAngle(new THREE.Vector3(0,0,1),-ang);
     if(!haveG){ gUp.copy(v); haveG=true; } else gUp.lerp(v,0.1).normalize(); });
-  const worldUp=()=>gUp.clone().applyQuaternion(camera.quaternion).normalize();
+  /* Device orientation (gyro, smooth) gives the rotation frame by frame; SLAM only corrects its slow drift.
+     qOff maps the phone's own world into the SLAM world; it is followed slowly, so SLAM's per-frame noise does not shake the picture. */
+  const qDev=new THREE.Quaternion(); let haveDev=false;
+  const zee=new THREE.Vector3(0,0,1), q1=new THREE.Quaternion(-Math.sqrt(.5),0,0,Math.sqrt(.5)), eul=new THREE.Euler();
+  addEventListener('deviceorientation',e=>{ if(Q.has('nogyro')||e.alpha==null||e.beta==null) return;
+    const d=Math.PI/180, ang=((screen.orientation&&screen.orientation.angle)||window.orientation||0)*d;
+    eul.set(e.beta*d,e.alpha*d,-e.gamma*d,'YXZ'); qDev.setFromEuler(eul); qDev.multiply(q1);
+    qDev.multiply(new THREE.Quaternion().setFromAxisAngle(zee,-ang)); haveDev=true; });
+  const qOff=new THREE.Quaternion(); let offInit=false;
+  const qSlam=new THREE.Quaternion(), pSlam=new THREE.Vector3(); let poseInit=false;
+  function smoothPose(){
+    if(haveDev){
+      const target=qSlam.clone().multiply(qDev.clone().invert());
+      if(!offInit){ qOff.copy(target); offInit=true; } else qOff.slerp(target,0.03);
+      camera.quaternion.copy(qOff).multiply(qDev);
+    } else {
+      if(!poseInit) camera.quaternion.copy(qSlam); else camera.quaternion.slerp(qSlam,0.35);
+    }
+    if(!poseInit){ camera.position.copy(pSlam); poseInit=true; } else camera.position.lerp(pSlam,0.35);
+  }
+  // up: from the phone's own world when the gyro works (its world is level), else from the accelerometer
+  const worldUp=()=>haveDev&&offInit?new THREE.Vector3(0,1,0).applyQuaternion(qOff).normalize():gUp.clone().applyQuaternion(camera.quaternion).normalize();
   const applyPose=(pose,q,t)=>{ const m=new THREE.Matrix4().fromArray(pose); const r=new THREE.Quaternion().setFromRotationMatrix(m);
     q.set(-r.x,r.y,r.z,r.w); t.set(pose[12],-pose[13],-pose[14]); };
 
@@ -149,7 +170,12 @@ async function main(){
      SLAM has no idea of metres: the floor plane it finds and the known height of the tablet give the scale. */
   function place(cx,cy,quiet){
     if(!tracking){ if(!quiet) msg('Сначала поводите планшетом, пока не появятся точки.'); return; }
-    const pl=alva.findPlane(300);
+    // AlvaAR fits a horizontal plane to the points in view. On a patterned wall it can pick a band halfway up the wall,
+    // so try several fits and keep the lowest one: the floor is the lowest horizontal surface.
+    let pl=null, best=-Infinity; const upNow=worldUp();
+    for(let i=0;i<8;i++){ const r=alva.findPlane(250); if(!r||!isFinite(r[12])) continue;
+      const c=new THREE.Vector3(r[12],-r[13],-r[14]); const dd=upNow.dot(camera.position.clone().sub(c));
+      if(dd>best){ best=dd; pl=Float32Array.from(r); } }
     if(!pl){ if(!quiet) msg('Не вижу пол. Медленно поводите планшетом над полом и тапните ещё раз.'); return; }
     // From AlvaAR's plane only its centre is used (the centre of the floor points it found);
     // which way is up comes from gravity, measured by the tablet's accelerometer.
@@ -182,7 +208,7 @@ async function main(){
   st.addEventListener('pointermove',e=>{ if(!drag) return; const dxp=e.clientX-drag.x; if(Math.abs(dxp)>12) drag.moved=true;
     if(drag.moved&&placed){ cabinet.rotation.y=drag.yaw0+dxp/W*Math.PI*1.5; } });
   st.addEventListener('pointerup',e=>{ if(!drag) return; if(!drag.moved) place(e.clientX,e.clientY); else if(placed) yawUser+=cabinet.rotation.y-drag.yaw0; drag=null; });
-  $('reset').onclick=()=>{ alva.reset(); anchor.visible=false; placed=false; yawUser=0; msg('Сброшено. Поводите планшетом над полом.'); };
+  $('reset').onclick=()=>{ alva.reset(); offInit=false; poseInit=false; anchor.visible=false; placed=false; yawUser=0; msg('Сброшено. Поводите планшетом над полом.'); };
 
   msg('Медленно поводите планшетом влево-вправо, глядя на пол…');
   const loop=()=>{
@@ -193,8 +219,8 @@ async function main(){
     const pose=imu?alva.findCameraPoseWithIMU(frame,imu.orientation,imu.motion):alva.findCameraPose(frame);
     dctx.clearRect(0,0,pw,ph);
     if(pose){
-      applyPose(pose,camera.quaternion,camera.position);
-      if(!tracking&&!placed) msg('Тапните по полу — там встанет шкаф.');
+      applyPose(pose,qSlam,pSlam); smoothPose();
+      if(!tracking&&!placed) msg('Наведите камеру на пол, чтобы его было видно на большей части экрана, и тапните по полу.');
       tracking=true; lostSince=0; anchor.visible=placed;
     }else{
       if(tracking){ lostSince=performance.now(); }
@@ -204,7 +230,7 @@ async function main(){
       for(const p of alva.getFramePoints()) dctx.fillRect(p.x-1,p.y-1,2,2);
     }
     renderer.render(scene,camera);
-    if(DEBUG&&++frames%20===0){ const t=performance.now(); $('fps').textContent=`${(20000/(t-t0)).toFixed(0)} к/с · ${pw}×${ph} · ${imu?'IMU':'без IMU'}`; t0=t; }
+    if(DEBUG&&++frames%20===0){ const t=performance.now(); $('fps').textContent=`${(20000/(t-t0)).toFixed(0)} к/с · ${pw}×${ph} · ${imu?'IMU':'без IMU'}${haveDev?' · гиро':''}`; t0=t; }
   };
   loop();
 }
